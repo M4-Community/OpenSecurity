@@ -1,60 +1,60 @@
 # OpenSecurity
 
-**Platform assessment keamanan ofensif berbasis multi-agen dengan jejak bukti yang dapat diaudit.**
+**Multi-agent offensive security assessment platform with an auditable evidence trail.**
 
-Versi 1.0.0 · Status: stabil · Lisensi: MIT · Python 3.9+
-
----
-
-## Pemberitahuan Hukum
-
-OpenSecurity melakukan pengujian aktif terhadap aset yang ditunjuk pengguna: resolusi DNS,
-permintaan HTTP, pemindaian port, pengujian parameter, hingga eksekusi perintah shell lokal.
-Seluruh aktivitas dijalankan dari stasiun kerja operator dan hanya menyentuh target yang
-dideklarasikan pada konfigurasi sesi.
-
-Pengujian aktif terhadap sistem pihak ketiga mensyaratkan otorisasi tertulis. Pastikan
-surat tugas, kontrak, atau persetujuan pemilik aset tersedia sebelum eksekusi. Untuk aset
-publik, rujuk kebijakan *bug bounty* atau *responsible disclosure* yang berlaku.
-
-Perangkat lunak disediakan apa adanya tanpa jaminan, termasuk jaminan kelayakan untuk
-tujuan tertentu maupun tidak adanya gangguan layanan.
+Version 3.0.0 · Status: stable · License: MIT · Python 3.9+
 
 ---
 
-## Ringkasan
+## Legal Notice
 
-OpenSecurity mengotomasi siklus assessment keamanan mulai dari perencanaan, pemetaan
-permukaan serangan, analisis infrastruktur, pengujian kerentanan, verifikasi independen,
-hingga penyusunan laporan. Setiap observasi direkam sebagai bukti ber-hash dan setiap
-keputusan agen tercatat pada log audit.
+OpenSecurity performs active testing against assets designated by the operator: DNS
+resolution, HTTP requests, port scanning, parameter testing, and local shell execution.
+All activity originates from the operator's workstation and touches only targets declared
+in the session configuration.
 
-Alat ini dirancang untuk pekerjaan profesional: konsultan keamanan, tim *red team* internal,
-audit kepatuhan, dan pengujian pra-rilis. Fokusnya bukan sekadar menemukan anomali, tetapi
-menghasilkan artefak yang dapat dipertanggungjawabkan secara prosedural.
+Active testing of third-party systems requires prior written authorization. Ensure a
+statement of work, contract, or asset owner consent is on file before execution. For
+public assets, observe the applicable bug bounty or responsible disclosure policy.
 
-## Prinsip Desain
+The software is provided as is, without warranty of any kind, including fitness for a
+particular purpose or freedom from service disruption.
 
-1. **Otorisasi lebih dulu.** Target dan lingkup dideklarasikan sebelum eksekusi.
-2. **Setiap aksi dapat dilacak.** Tidak ada operasi yang berjalan tanpa entri audit.
-3. **Bukti berintegritas.** Observasi disegel dengan SHA-256 dan disimpan lokal.
-4. **Klaim harus terbukti.** Temuan tanpa bukti pendukung ditandai `unverified`, bukan dilaporkan sebagai fakta.
-5. **Verifikasi terpisah.** Agen investigator menilai ulang temuan secara independen dari agen penemu.
-6. **Keandalan operasional.** Rantai fallback model menjaga sesi panjang tetap berjalan saat satu penyedia bermasalah.
+---
 
-## Fitur
+## Overview
 
-- Orkestrasi multi-agen dengan pemisahan tugas: perencana, tim permukaan, tim infrastruktur, tim penyerang spesialis, investigator, dan pelapor.
-- Tujuh spesialisasi pengujian: XSS, SQLi, autentikasi, otorisasi, CSRF, penanganan berkas, dan salah konfigurasi.
-- Tool eksekusi nyata: HTTP client, DNS, inspeksi TLS, pemindaian header, pemetaan port, penemuan konten, fingerprint teknologi, crawling, uji kredensial terbatas, shell lokal, serta pembungkus `nmap` dan `nuclei`.
-- Ledger bukti dengan hash SHA-256 dan berkas artefak terpisah.
-- Log audit append-only berisi aktor, aksi, dan hasil evaluasi izin.
-- Rantai fallback lintas penyedia model dengan cooldown dan rotasi otomatis.
-- Redaksi kredensial otomatis pada log dan keluaran.
-- Tiga tingkat penegakan lingkup, termasuk mode operasi tanpa gesekan.
-- Laporan akhir `HASIL.md` dengan pemisahan tegas antara temuan terkonfirmasi, belum terverifikasi, dan ditolak.
+OpenSecurity automates the security assessment lifecycle from planning and attack surface
+mapping through infrastructure analysis, vulnerability testing, independent verification,
+and report assembly. Every observation is recorded as a hashed piece of evidence, and
+every agent decision is written to an audit log.
 
-## Arsitektur
+The tool targets professional work: security consultancies, internal red teams, compliance
+audits, and pre-release testing. The goal is not merely to surface anomalies, but to
+produce artifacts that hold up procedurally.
+
+## Design Principles
+
+1. **Authorization first.** Targets and scope are declared before execution.
+2. **Every action is traceable.** No operation runs without an audit entry.
+3. **Evidence is tamper-evident.** Observations are sealed with SHA-256 and stored locally.
+4. **Claims need proof.** Findings without supporting evidence are marked `unverified`, not reported as fact.
+5. **Verification is separate.** The investigator agent re-assesses findings independently of the discovering agent.
+6. **Operational reliability.** A model fallback chain keeps long sessions alive when one provider degrades.
+
+## Features
+
+- Multi-agent orchestration with separation of duties: planner, surface team, infrastructure team, specialist attacker team, investigator, and reporter.
+- Seven testing specializations: XSS, SQLi, authentication, authorization, CSRF, file handling, and misconfiguration.
+- Real execution tools: HTTP client, DNS, TLS inspection, header inspection, port mapping, content discovery, technology fingerprinting, crawling, bounded credential testing, local shell, and `nmap`/`nuclei` wrappers.
+- Evidence ledger with SHA-256 digests and separate artifact files.
+- Append-only audit log recording actor, action, and permission evaluation outcome.
+- Cross-provider model fallback chain with automatic cooldown and rotation.
+- Automatic credential redaction in logs and output.
+- Three scope enforcement tiers, including a low-friction operating mode.
+- Final `HASIL.md` report with strict separation between confirmed, unverified, and rejected findings.
+
+## Architecture
 
 ```text
                  +---------------------------+
@@ -62,11 +62,11 @@ menghasilkan artefak yang dapat dipertanggungjawabkan secara prosedural.
                  +-------------+-------------+
                                |
                  +-------------v-------------+
-                 |     Permission Engine     |  evaluasi izin + audit
+                 |     Permission Engine     |  authorization + audit
                  +-------------+-------------+
                                |
                  +-------------v-------------+
-                 |        Orchestrator       |  antrean, prioritas, batas
+                 |        Orchestrator       |  queue, priority, limits
                  +--+--------+--------+---+-+
                     |        |        |   |
               Planner   Main Team  Feedback |
@@ -82,4 +82,4 @@ menghasilkan artefak yang dapat dipertanggungjawabkan secara prosedural.
                  |  evidence | findings | KB |
                  +-------------+-------------+
                                |
-                    sessions/<id>/ (lokal)
+                    sessions/<id>/ (local)
