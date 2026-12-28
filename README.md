@@ -2,7 +2,7 @@
 
 **Multi-agent offensive security assessment platform with an auditable evidence trail.**
 
-Version 3.0.0 · Status: stable · License: MIT · Python 3.9+
+Version 1.0.0 · Status: stable · License: MIT · Python 3.9+
 
 ---
 
