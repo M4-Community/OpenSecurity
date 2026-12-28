@@ -1,0 +1,24 @@
+# OpenSecurity 3.0.0 - runtime dependencies
+# Python >= 3.9
+# Install: python -m pip install -r requirements.txt
+#
+# Dependensi inti (wajib)
+httpx>=0.27,<1          # klien HTTP, pool koneksi, redirect handling
+dnspython>=2.6,<3       # query DNS terstruktur (A/AAAA/MX/TXT/NS/CNAME/SOA)
+python-dotenv>=1.0,<2   # pemuatan konfigurasi dari .env
+rich>=13,<15            # tabel, panel, prompt interaktif
+
+# Opsional - aktif otomatis bila tersedia
+# httpx[http2]>=0.27,<1 # negosiasi HTTP/2
+
+# ---------------------------------------------------------------------------
+# Biner sistem (bukan paket pip, pasang lewat package manager OS)
+#   nmap      -> tool "nmap", dipakai agen cyber untuk pemetaan port/service
+#   nuclei    -> tool "nuclei", template scanning pada aset yang diotorisasi
+#
+# Debian/Ubuntu : sudo apt install nmap && go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest
+# macOS (brew)  : brew install nmap nuclei
+#
+# Tanpa biner di atas aplikasi tetap berjalan; tool terkait melaporkan
+# "command not found" dan dicatat sebagai bukti berkategori error.
+# ---------------------------------------------------------------------------
