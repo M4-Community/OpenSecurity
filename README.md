@@ -2,7 +2,7 @@
 
 **Platform assessment keamanan ofensif berbasis multi-agen dengan jejak bukti yang dapat diaudit.**
 
-Versi 3.0.0 · Status: stabil · Lisensi: MIT · Python 3.9+
+Versi 1.0.0 · Status: stabil · Lisensi: MIT · Python 3.9+
 
 ---
 
