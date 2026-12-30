@@ -18,7 +18,7 @@ import os
 import shutil
 import sys
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, List
 
 try:
     from rich.box import ROUNDED, SIMPLE
@@ -247,7 +247,9 @@ class Dashboard:
             table.add_column(col, overflow="ellipsis")
         for aid, a in self._agents.items():
             style = {"running": "green", "waiting": "yellow", "failed": "red"}.get(a["status"], "")
-            table.add_row(aid, a["role"], f"[{style}]{a['status']}[/]", a["model"], str(a["retries"]))
+            table.add_row(
+                aid, a["role"], f"[{style}]{a['status']}[/]", a["model"], str(a["retries"]),
+            )
         if not self._agents:
             table.add_row("[dim]idle[/]", "", "", "", "")
         return Panel(table, box=ROUNDED, title=f"AGENTS ({len(self._agents)})")

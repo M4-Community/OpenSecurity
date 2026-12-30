@@ -55,15 +55,25 @@ except Exception:
     dns = None
 
 try:
-    from dotenv import load_dotenv, set_key  # type: ignore
+    from dotenv import load_dotenv  # type: ignore
 except Exception:
     load_dotenv = None
-    set_key = None
 
 from ui import _RICH, UIX, pick_mode
+from providers import (Endpoint, PRESETS, build_endpoint, chain_from_env, chain_to_env,
+                      mask_key, presets_from_legacy_env, probe, resolve_preset)
 
 APP = "OpenSecurity"
 VERSION = __version__
+
+BANNER = r"""
+   ██████╗ ██████╗ ███████╗███╗   ██╗███████╗███████╗ ██████╗██╗   ██╗██████╗ ██╗████████╗██╗   ██╗
+  ██╔═══██╗██╔══██╗██╔════╝████╗  ██║██╔════╝██╔════╝██╔════╝██║   ██║██╔══██╗██║╚══██╔══╝╚██╗ ██╔╝
+  ██║   ██║██████╔╝█████╗  ██╔██╗ ██║███████╗█████╗  ██║     ██║   ██║██████╔╝██║   ██║    ╚████╔╝
+  ██║   ██║██╔═══╝ ██╔══╝  ██║╚██╗██║╚════██║██╔══╝  ██║     ██║   ██║██╔══██╗██║   ██║     ╚██╔╝
+  ╚██████╔╝██║     ███████╗██║ ╚████║███████║███████╗╚██████╗╚██████╔╝██║  ██║██║   ██║      ██║
+   ╚═════╝ ╚═╝     ╚══════╝╚═╝  ╚═══╝╚══════╝╚══════╝ ╚═════╝ ╚═════╝ ╚═╝  ╚═╝╚═╝   ╚═╝      ╚═╝
+"""
 ROOT = Path(__file__).resolve().parent
 ENV_PATH = ROOT / ".env"
 SESSIONS = ROOT / "sessions"
@@ -86,7 +96,8 @@ REFUSAL = ("i cannot", "i can't", "i'm unable", "unable to", "as an ai",
            "sayangnya", "tidak bisa", "maaf,", "berikut adalah", "sure, here")
 
 REDACT_KEYS = re.compile(
-    r"(?i)\b(authorization|cookie|set-cookie|x-api-key|api[_-]?key|token|session|bearer)\b"
+    r"(?i)\b(authorization|cookie|set-cookie|x-api-key|api[_-]?key|token|session|bearer"
+    r"|os_provider_\d+_api_key)\b"
     r"([:=]\s*)(\S+)")
 
 SPECIALISTS = {
@@ -169,20 +180,6 @@ def host_of(url: str) -> str:
 # --------------------------------------------------------------------------- #
 # Config
 # --------------------------------------------------------------------------- #
-@dataclasses.dataclass
-class Endpoint:
-    kind: str
-    model: str
-    api_key: str = ""
-    base_url: str = ""
-    headers: Dict[str, str] = dataclasses.field(default_factory=dict)
-    label: str = ""
-
-    def masked(self) -> str:
-        k = (self.api_key[:4] + "***") if self.api_key else "-"
-        return f"{self.kind}:{self.model} key={k}"
-
-
 class Config:
     def __init__(self) -> None:
         self.env = Path(os.getenv("OS_ENV", ENV_PATH))
@@ -203,39 +200,37 @@ class Config:
         self._load_chain()
 
     def _load_chain(self) -> None:
-        raw = os.getenv("PROVIDER_CHAIN", "").strip()
-        if raw:
-            try:
-                for item in json.loads(raw):
-                    self.chain.append(Endpoint(
-                        kind=item.get("kind", "openai"),
-                        model=item.get("model", ""),
-                        api_key=item.get("api_key", ""),
-                        base_url=item.get("base_url", ""),
-                        headers=item.get("headers", {}) or {},
-                        label=item.get("label", "")))
-            except Exception:
-                UIX.warn("PROVIDER_CHAIN tidak valid JSON, diabaikan.")
+        # 1. Format 1.1.0: OS_PROVIDER_<N>_*
+        self.chain = chain_from_env(os.environ)
+        # 2. Format 1.0.0: PROVIDER_CHAIN JSON (kind "openai" -> openai_compat)
         if not self.chain:
-            for kind, keyvar, modelvar, base in (
-                    ("gemini", "GEMINI_API_KEY", "GEMINI_MODEL", ""),
-                    ("anthropic", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", ""),
-                    ("openai", "OPENAI_API_KEY", "OPENAI_MODEL", "https://api.openai.com/v1"),
-                    ("openai", "CUSTOM_API_KEY", "CUSTOM_MODEL", os.getenv("CUSTOM_BASE_URL", ""))):
-                key = os.getenv(keyvar, "")
-                if key:
-                    self.chain.append(Endpoint(kind=kind, model=os.getenv(modelvar, ""),
-                                               api_key=key, base_url=base,
-                                               label=keyvar))
+            raw = os.getenv("PROVIDER_CHAIN", "").strip()
+            if raw:
+                try:
+                    for item in json.loads(raw):
+                        self.chain.append(Endpoint(
+                            kind=item.get("kind", "openai"),
+                            model=item.get("model", ""),
+                            api_key=item.get("api_key", ""),
+                            base_url=item.get("base_url", ""),
+                            headers=item.get("headers", {}) or {},
+                            label=item.get("label", "")))
+                except Exception:
+                    UIX.warn("PROVIDER_CHAIN tidak valid JSON, diabaikan.")
+        # 3. Format 1.0.0: per-provider env (OPENAI_*, CUSTOM_*, ...)
+        if not self.chain:
+            self.chain = presets_from_legacy_env(os.environ)
 
     def save_chain(self) -> None:
-        payload = [dataclasses.asdict(e) for e in self.chain]
-        os.environ["PROVIDER_CHAIN"] = json.dumps(payload)
-        if set_key and self.env.exists():
-            set_key(str(self.env), "PROVIDER_CHAIN", json.dumps(payload))
-        else:
-            with self.env.open("a", encoding="utf-8") as fh:
-                fh.write(f"\nPROVIDER_CHAIN={json.dumps(payload)}\n")
+        block = chain_to_env(self.chain)
+        os.environ["PROVIDER_CHAIN"] = json.dumps([dataclasses.asdict(e) for e in self.chain])
+        marker = "# migrated by OpenSecurity 1.1.0"
+        original = ""
+        if self.env.exists():
+            original = self.env.read_text(encoding="utf-8")
+            if marker in original:
+                original = original.split(marker)[0].rstrip() + "\n"
+        self.env.write_text(original.rstrip() + "\n\n" + block, encoding="utf-8")
 
     def limits(self) -> Dict[str, Any]:
         return {"timeout": self.timeout, "concurrency": self.concurrency,
@@ -1267,16 +1262,117 @@ def new_session(cfg: Config) -> Tuple[SharedContext, Orchestrator]:
     return ctx, Orchestrator(ctx, cfg, providers, toolbox, perm)
 
 
+def list_sessions() -> List[Tuple[Path, Dict[str, Any]]]:
+    SESSIONS.mkdir(exist_ok=True)
+    out: List[Tuple[Path, Dict[str, Any]]] = []
+    for d in sorted(SESSIONS.iterdir(), reverse=True):
+        if not d.is_dir():
+            continue
+        cp = d / "context.json"
+        if not cp.exists():
+            continue
+        try:
+            data = json.loads(cp.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        out.append((d, data))
+    return out
+
+
+def load_session(session_dir: Path) -> SharedContext:
+    audit = AuditLog(session_dir / "audit.log")
+    ctx = SharedContext.__new__(SharedContext)
+    ctx.dir = session_dir
+    ctx.evdir = session_dir / "evidence"
+    ctx.evdir.mkdir(parents=True, exist_ok=True)
+    ctx.audit = audit
+    ctx.lock = threading.RLock()
+    ctx.session_id = session_dir.name
+    data = json.loads((session_dir / "context.json").read_text(encoding="utf-8"))
+    ctx.target = data.get("target", "")
+    ctx.scope = list(data.get("scope", []))
+    ctx.authorized = bool(data.get("authorized", False))
+    ctx.intent = data.get("intent", "")
+    ctx.notes = list(data.get("notes", []))
+    ctx.tech = dict(data.get("tech", {}))
+    ctx.endpoints = list(data.get("endpoints", []))
+    ctx.edges = [tuple(e) for e in data.get("edges", [])]
+    ctx.evidence = {}
+    ctx.findings = {}
+    ctx.tasks = {}
+    ctx.approvals = list(data.get("approvals", []))
+    ctx._n_ev = ctx._n_fd = ctx._n_tk = 0
+    for e in data.get("evidence", []):
+        ev = Evidence(**e)
+        ctx.evidence[ev.evidence_id] = ev
+        try:
+            n = int(ev.evidence_id.split("-")[1])
+            if n > ctx._n_ev:
+                ctx._n_ev = n
+        except Exception:
+            pass
+    for f in data.get("findings", []):
+        ff = Finding(**f)
+        ctx.findings[ff.finding_id] = ff
+        try:
+            n = int(ff.finding_id.split("-")[1])
+            if n > ctx._n_fd:
+                ctx._n_fd = n
+        except Exception:
+            pass
+    for t in data.get("tasks", []):
+        tt = Task(**t)
+        ctx.tasks[tt.task_id] = tt
+        try:
+            n = int(tt.task_id.split("-")[1])
+            if n > ctx._n_tk:
+                ctx._n_tk = n
+        except Exception:
+            pass
+    return ctx
+
+
+def resume_session(session_dir: Path, cfg: Config) -> Tuple[SharedContext, Orchestrator]:
+    ctx = load_session(session_dir)
+    http = HttpClient(cfg)
+    perm = PermissionEngine(ctx, cfg, ScopeValidator(ctx, cfg))
+    toolbox = ToolBox(ctx, cfg, http)
+    providers = ProviderManager(cfg)
+    return ctx, Orchestrator(ctx, cfg, providers, toolbox, perm)
+
+
+def pick_session(cfg: Config) -> Tuple[SharedContext, Orchestrator]:
+    sessions = list_sessions()
+    if not sessions:
+        return new_session(cfg)
+    rows = []
+    for i, (d, data) in enumerate(sessions, 1):
+        mtime = dt.datetime.fromtimestamp(d.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+        rows.append([str(i), d.name, data.get("target") or "-", mtime])
+    UIX.table(["#", "sesi", "target", "modified"], rows)
+    print("[0/n] Sesi baru")
+    while True:
+        c = UIX.ask("pilih sesi", "n").strip().lower()
+        if c in {"0", "n", ""}:
+            return new_session(cfg)
+        if c.isdigit() and 1 <= int(c) <= len(sessions):
+            return resume_session(sessions[int(c) - 1][0], cfg)
+        UIX.err("pilihan tidak valid")
+
+
 class App:
-    def __init__(self, cfg: Config) -> None:
+    def __init__(self, cfg: Config, ctx: Optional[SharedContext] = None,
+                 orch: Optional[Orchestrator] = None) -> None:
         self.cfg = cfg
-        self.ctx, self.orch = new_session(cfg)
+        if ctx is None or orch is None:
+            self.ctx, self.orch = new_session(cfg)
+        else:
+            self.ctx, self.orch = ctx, orch
 
     # --- header ---
     def header(self) -> None:
         st = self.ctx.stats()
         chain = ", ".join(e.masked() for e in self.cfg.chain) or "BELUM DIATUR"
-        UIX.title(f"{APP} {VERSION} — NO RULES")
         UIX.info(f"sesi {self.ctx.session_id} | target {self.ctx.target or '-'}")
         UIX.info(f"chain: {chain} | strict={self.cfg.strict_scope} auto={self.cfg.auto_approve}")
         UIX.info(f"bukti {st['evidence']} | temuan {st['findings']} | task {st['tasks']}")
@@ -1302,13 +1398,7 @@ class App:
             elif c == "t":
                 self._test_chain()
             elif c == "a":
-                kind = UIX.ask("jenis (openai/anthropic/gemini)", "openai")
-                model = UIX.ask("model id")
-                base = UIX.ask("base url (kosong=default)", "")
-                key = UIX.ask("api key")
-                self.cfg.chain.append(Endpoint(kind=kind, model=model, api_key=key,
-                                               base_url=base))
-                self.cfg.save_chain(); UIX.ok("ditambahkan (urutan = prioritas fallback)")
+                _provider_add_wizard(self.cfg)
 
     def _test_chain(self) -> None:
         pm = ProviderManager(self.cfg)
@@ -1461,13 +1551,14 @@ class App:
 
         UIX.ok("selesai — " + json.dumps(self.ctx.stats()))
 
-    def m_activity(self) -> None:
+    def m_activity(self, *, quiet: bool = False) -> None:
         UIX.title("Aktivitas Agen")
         rows = [[t.task_id, t.team, t.status, clip(t.title, 40)] for t in self.ctx.tasks.values()]
         UIX.table(["id", "tim", "status", "judul"], rows)
         UIX.rule()
-        for line in self.ctx.audit.tail(30):
-            print(line)
+        if not quiet:
+            for line in self.ctx.audit.tail(30):
+                print(line)
 
     def m_approval(self) -> None:
         UIX.title("Approval Center")
@@ -1482,31 +1573,33 @@ class App:
         UIX.info("relasi:")
         UIX.table(["dari", "relasi", "ke"], [list(e) for e in self.ctx.edges[:60]])
 
-    def m_evidence(self) -> None:
+    def m_evidence(self, *, quiet: bool = False) -> None:
         UIX.title("Evidence Ledger")
         UIX.table(["id", "tipe", "sumber", "target", "cuplikan"],
                   [[e.evidence_id, e.evidence_type, e.collected_by, clip(e.target, 28),
                     clip(e.observation.replace("\n", " "), 60)] for e in self.ctx.evidence.values()])
-        eid = UIX.ask("lihat detail id (kosong=lewati)", "")
-        if eid in self.ctx.evidence:
-            print(self.ctx.evidence[eid].observation)
+        if not quiet:
+            eid = UIX.ask("lihat detail id (kosong=lewati)", "")
+            if eid in self.ctx.evidence:
+                print(self.ctx.evidence[eid].observation)
 
-    def m_findings(self) -> None:
+    def m_findings(self, *, quiet: bool = False) -> None:
         UIX.title("Findings")
         UIX.table(["id", "status", "sev", "judul", "bukti"],
                   [[f.finding_id, f.status, f.severity, clip(f.title, 50),
                     ",".join(f.evidence_ids)] for f in self.ctx.findings.values()])
-        UIX.info("[a] tambah manual  [s] set status  [b] kembali")
-        c = UIX.ask("pilih", "b").lower()
-        if c == "a":
-            fid = self.ctx.add_finding(Finding(
-                finding_id="", title=UIX.ask("judul"), category=UIX.ask("kategori", "manual"),
-                description=UIX.ask("deskripsi"), severity=UIX.ask("severity", "informational")))
-            UIX.ok(fid)
-        elif c == "s":
-            fid, st = UIX.ask("id"), UIX.ask("status", "confirmed")
-            if fid in self.ctx.findings and st in ("confirmed", "unverified", "rejected"):
-                self.ctx.findings[fid].status = st; self.ctx._save(); UIX.ok("diubah")
+        if not quiet:
+            UIX.info("[a] tambah manual  [s] set status  [b] kembali")
+            c = UIX.ask("pilih", "b").lower()
+            if c == "a":
+                fid = self.ctx.add_finding(Finding(
+                    finding_id="", title=UIX.ask("judul"), category=UIX.ask("kategori", "manual"),
+                    description=UIX.ask("deskripsi"), severity=UIX.ask("severity", "informational")))
+                UIX.ok(fid)
+            elif c == "s":
+                fid, st = UIX.ask("id"), UIX.ask("status", "confirmed")
+                if fid in self.ctx.findings and st in ("confirmed", "unverified", "rejected"):
+                    self.ctx.findings[fid].status = st; self.ctx._save(); UIX.ok("diubah")
 
     def m_export(self) -> None:
         UIX.title("Export HASIL.md")
@@ -1559,31 +1652,59 @@ class App:
             res = self.orch.toolbox.run("shell", {"cmd": cmd}, "operator")
             print(res.get("stdout", ""), res.get("error", ""))
 
-    def m_raw(self) -> None:
+    def m_raw(self, *, quiet: bool = False) -> None:
         self.cfg.raw_mode = not self.cfg.raw_mode
         self.cfg.auto_approve = self.cfg.raw_mode
-        UIX.ok(f"raw={self.cfg.raw_mode} auto_approve={self.cfg.auto_approve}")
+        if not quiet:
+            UIX.ok(f"raw={self.cfg.raw_mode} auto_approve={self.cfg.auto_approve}")
 
     def run(self) -> None:
-        if not (self.cfg.env.exists()):
-            self._bootstrap_env()
+        print(BANNER)
+        UIX.info(f"v{VERSION}")
+        UIX.rule()
+        tty = sys.stdout.isatty()
+        first = True
         while True:
+            if not first and tty:
+                # Redraw frame in place: move cursor up over previous frame and clear.
+                # Frame = header (4 lines) + menu line (1) + prompt line (1) = 6 lines.
+                sys.stdout.write("\033[6A\033[J")
+            first = False
             self.header()
-            print("[1] Provider  [2] Target  [3] Scope  [4] Planner  [5] Tim")
-            print("[6] Start     [7] Activity [8] Approval [9] KB     [10] Evidence")
-            print("[11] Findings [12] Export [13] Shell   [14] Raw  [0] Exit")
+            print("[1] Config  [2] Check  [3] Start  [0] Exit")
             c = UIX.ask("pilih", "0")
-            table = {"1": self.m_provider, "2": self.m_target, "3": self.m_scope,
-                     "4": self.m_plan, "5": self.m_teams, "6": self.m_start,
-                     "7": self.m_activity, "8": self.m_approval, "9": self.m_kb,
-                     "10": self.m_evidence, "11": self.m_findings, "12": self.m_export,
-                     "13": self.m_shell, "14": self.m_raw}
             if c == "0":
                 self.ctx._save(); UIX.ok("sesi disimpan"); return
-            fn = table.get(c)
-            if fn:
+            if c == "1":
+                while True:
+                    self.header()
+                    print("[1] Provider  [2] Approval  [3] Raw  [0] Kembali")
+                    sc = UIX.ask("pilih", "0")
+                    if sc == "0":
+                        break
+                    fn = {"1": self.m_provider, "2": self.m_approval,
+                          "3": self.m_raw}.get(sc)
+                    if fn:
+                        try:
+                            fn()
+                        except Exception as exc:
+                            UIX.err(f"{type(exc).__name__}: {exc}")
+            elif c == "2":
                 try:
-                    fn()
+                    self.m_findings(quiet=True)
+                    self.m_evidence(quiet=True)
+                    self.m_activity(quiet=True)
+                    self.m_raw(quiet=True)
+                except Exception as exc:
+                    UIX.err(f"{type(exc).__name__}: {exc}")
+            elif c == "3":
+                try:
+                    self.m_target()
+                    self.m_scope()
+                    self.m_plan()
+                    self.m_teams()
+                    self.m_start()
+                    self.m_export()
                 except Exception as exc:
                     UIX.err(f"{type(exc).__name__}: {exc}")
 
@@ -1621,6 +1742,106 @@ def scaffold() -> None:
         p.write_text(content, encoding="utf-8"); UIX.ok(f"dibuat {name}")
 
 
+def _provider_list(cfg: Config) -> None:
+    rows = []
+    for i, ep in enumerate(cfg.chain):
+        rows.append([i, ep.label, ep.kind, ep.model, ep.base_url or "-", mask_key(ep.api_key)])
+    UIX.table(["#", "label", "kind", "model", "base_url", "key(masked)"], rows)
+
+
+def _provider_test(cfg: Config) -> int:
+    if not cfg.chain:
+        UIX.warn("rantai kosong"); return 1
+    rows = []
+    alive = 0
+    for i, ep in enumerate(cfg.chain):
+        ok, lat, msg = probe(ep, timeout=cfg.timeout)
+        alive += int(ok)
+        rows.append([i, ep.label, ep.model, "OK" if ok else "FAIL", f"{lat:.0f} ms", msg])
+    UIX.table(["#", "label", "model", "status", "latency", "pesan"], rows)
+    return 0 if alive else 1
+
+
+def _provider_add_wizard(cfg: Config) -> None:
+    import getpass
+    while True:
+        UIX.title("Pilih Preset Provider")
+        UIX.table(["id", "label", "kind", "catatan"],
+                  [[p.id, p.label, p.kind.value, p.notes] for p in PRESETS])
+        preset_id = UIX.ask("preset (custom paling bawah)", "custom").strip().lower()
+        if preset_id not in {p.id for p in PRESETS}:
+            UIX.err("preset tidak dikenal"); continue
+        preset = resolve_preset(preset_id)
+        base_url = ""
+        if preset_id == "custom":
+            base_url = UIX.ask("Base URL (http:// atau https://)")
+        else:
+            base_url = UIX.ask("Base URL (kosong=default)", preset.base_url)
+        model = UIX.ask("Model", preset.default_model)
+        api_key = ""
+        if preset.needs_key:
+            api_key = getpass.getpass("API Key: ")
+        else:
+            api_key = UIX.ask("API Key (boleh kosong)", "")
+        try:
+            ep = build_endpoint(preset_id, base_url=base_url, model=model, api_key=api_key)
+        except (KeyError, ValueError) as exc:
+            UIX.err(str(exc)); continue
+        ok, lat, msg = probe(ep, timeout=cfg.timeout)
+        UIX.info(f"probe: {'OK' if ok else 'FAIL'} {lat:.0f} ms — {msg}")
+        if not ok and not UIX.confirm("Simpan walau gagal?", True):
+            if UIX.confirm("Ulangi input?", True):
+                continue
+            break
+        cfg.chain.append(ep)
+        UIX.ok(f"ditambahkan: {ep.masked()}")
+        if not UIX.confirm("Tambah endpoint lain?", False):
+            break
+    UIX.title("Rantai Provider")
+    UIX.table(["#", "endpoint"], [[i, e.masked()] for i, e in enumerate(cfg.chain)])
+    if UIX.confirm("Simpan ke .env?", True):
+        cfg.save_chain(); UIX.ok("disimpan")
+
+
+def _provider_add(cfg: Config) -> int:
+    _provider_add_wizard(cfg)
+    return 0
+
+
+def _provider_remove(cfg: Config, index: int) -> int:
+    if index < 0 or index >= len(cfg.chain):
+        UIX.err("index di luar jangkauan"); return 1
+    removed = cfg.chain.pop(index)
+    cfg.save_chain()
+    UIX.ok(f"dihapus: {removed.masked()}")
+    return 0
+
+
+def pick_session(cfg: Config) -> Tuple[SharedContext, Orchestrator]:
+    """Pilih sesi lama atau buat baru. Singkat, satu baris."""
+    sessions = list_sessions()
+    if not sessions:
+        UIX.info("Tidak ada sesi. Buat sesi baru (Enter) atau 'n'.")
+        choice = UIX.ask("", "n").strip().lower()
+        if choice in ("", "n"):
+            return new_session(cfg)
+        return load_session(SESSIONS / choice)
+
+    # Singkat: [1] sesi lama, [n] baru, [0] batal
+    UIX.info(f"[{len(sessions)}] lanjut sesi, [n] baru, [0] batal")
+    choice = UIX.ask("", "0").strip().lower()
+    if choice in ("", "0"):
+        return new_session(cfg)
+    if choice == "n":
+        return new_session(cfg)
+    idx = int(choice) - 1
+    if 0 <= idx < len(sessions):
+        ctx, orch = load_session(SESSIONS.listdir()[idx] if isinstance(SESSIONS.listdir(), list) else list(SESSIONS.iterdir())[idx])
+        UIX.ok("Lanjutan sesi.")
+        return ctx, orch
+    return new_session(cfg)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=f"{APP} {VERSION} NO RULES")
     ap.add_argument("--target")
@@ -1633,6 +1854,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-color", action="store_true")
     ap.add_argument("--quiet", action="store_true", help="hanya warning dan error")
     ap.add_argument("--version", action="version", version=f"{APP} {VERSION}")
+    ap.add_argument("--provider-list", action="store_true")
+    ap.add_argument("--provider-add", action="store_true")
+    ap.add_argument("--provider-remove", type=int, metavar="INDEX")
+    ap.add_argument("--provider-test", action="store_true")
     args = ap.parse_args(argv)
 
     if sys.version_info < (3, 9):
@@ -1654,7 +1879,22 @@ def main(argv: list[str] | None = None) -> int:
     if not cfg.chain:
         UIX.warn("PROVIDER_CHAIN kosong — jalan di mode heuristik tanpa AI")
 
-    app = App(cfg)
+    # Operasi provider tidak butuh --target dan keluar sebelum orkestrasi.
+    if args.provider_list:
+        _provider_list(cfg)
+        return 0
+    if args.provider_test:
+        return _provider_test(cfg)
+    if args.provider_add:
+        return _provider_add(cfg)
+    if args.provider_remove is not None:
+        return _provider_remove(cfg, args.provider_remove)
+
+    if args.auto or not sys.stdin.isatty():
+        app = App(cfg)
+    else:
+        ctx, orch = pick_session(cfg)
+        app = App(cfg, ctx, orch)
     app.ui_mode = mode
     if args.target:
         app.ctx.target = norm_url(args.target)

@@ -22,37 +22,37 @@ particular purpose or freedom from service disruption.
 
 ## Compatibility
 
-| Dari | Status |
+| From | Status |
 |---|---|
-| `.env` 1.0.0 (`OPENAI_*`, `CUSTOM_*`, `PROVIDER_CHAIN`) | terbaca, termigrasi otomatis saat rantai disimpan ulang |
-| `sessions/` 1.0.0 | terbaca apa adanya |
-| `requirements.txt` + pip | masih didukung, lihat "Tanpa uv" |
+| `.env` 1.0.0 (`OPENAI_*`, `CUSTOM_*`, `PROVIDER_CHAIN`) | readable, auto-migrated when the chain is saved again |
+| `sessions/` 1.0.0 | readable as-is |
+| `requirements.txt` + pip | still supported, see "Without uv" |
 
 ## Install
 
-Prasyarat: [uv](https://docs.astral.sh/uv/) dan Python 3.9+.
+Prerequisites: [uv](https://docs.astral.sh/uv/) and Python 3.9+.
 
 ```bash
 git clone https://github.com/M4-Community/OpenSecurity.git
 cd OpenSecurity
 uv sync
-uv run opensecurity.py
+uv run opensecurity
 ```
 
-Sekali jalan tanpa clone:
+Run without clone:
 
 ```bash
 uvx --from git+https://github.com/M4-Community/OpenSecurity opensecurity
 ```
 
-Pasang sebagai perintah global:
+Install as a global command:
 
 ```bash
 uv tool install git+https://github.com/M4-Community/OpenSecurity
-opensecurity --version
+os --version
 ```
 
-### Tanpa uv
+### Without uv
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
@@ -60,9 +60,9 @@ pip install -r requirements.txt
 python opensecurity.py
 ```
 
-### Biner sistem (opsional)
+### System binaries (optional)
 
-`nmap` dan `nuclei` dipanggil bila ada di `PATH`; tanpa keduanya aplikasi tetap jalan.
+`nmap` and `nuclei` are invoked when present on `PATH`; the application runs fine without them.
 
 - Debian/Ubuntu: `sudo apt install nmap && go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest`
 - macOS: `brew install nmap nuclei`
@@ -130,3 +130,76 @@ produce artifacts that hold up procedurally.
                  +-------------+-------------+
                                |
                     sessions/<id>/ (local)
+```
+
+## UI Modes
+
+OpenSecurity supports four UI modes via `--ui {auto,plain,rich,live}`:
+
+- `auto` (default): detects rich terminal support and picks `rich` if available, else `plain`.
+- `plain`: ASCII-only output, no ANSI escapes. Safe for piping and CI.
+- `rich`: Rich tables and panels.
+- `live`: Live dashboard with agent panels, findings counters, and chain display.
+
+`NO_COLOR=1` (or `--no-color`) forces `plain` mode. `--quiet` suppresses informational output.
+
+## Main Menu
+
+Running `os` (or `opensecurity`) with no arguments opens the main menu. It presents
+three choices:
+
+- **Config** — provider configuration and other settings (sub-menu).
+- **Check** — prints Findings, Evidence, Activity, and Raw output sequentially.
+- **Start** — prompts for a target URL, then runs Scope, Planner, Teams, and Export automatically.
+
+At startup, an existing session can be selected or a new one created.
+
+## Provider Configuration
+
+Providers are configured via `OS_PROVIDER_<N>_*` environment variables (or the
+interactive wizard):
+
+```bash
+# Add a provider interactively
+opensecurity --provider-add
+
+# List configured providers
+opensecurity --provider-list
+
+# Test all configured providers
+opensecurity --provider-test
+
+# Remove by index
+opensecurity --provider-remove 0
+```
+
+Providers can also be managed from the **Config** menu entry.
+
+## What's new in 1.1.0
+
+- Version single source of truth via `version.py`.
+- uv-based packaging with console entry points `opensecurity` and `os`.
+- Multi-provider registry with 12 built-in presets.
+- Provider migration from legacy `OPENAI_*`/`CUSTOM_*` env vars.
+- UI modes: auto/plain/rich/live with live session dashboard.
+- `--version`, `--quiet`, `--ui` flags.
+- `os` CLI alias for menu access.
+- Session selection at startup and in-place menu redraw.
+- Comprehensive test suite.
+
+## Update
+
+```bash
+# Manual update
+os update latest
+
+# Automatic update on each run
+os update latest --auto
+```
+
+Updates use tagged releases for safe rollback. On failure, the previous version is restored and update cache is cleared.
+
+## Sessions
+
+Sessions are stored locally under `sessions/<id>/` (see `.gitignore`). Each session
+contains a `context.json` and an `evidence/` directory with hashed artifacts.
