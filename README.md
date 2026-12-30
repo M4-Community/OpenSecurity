@@ -28,6 +28,45 @@ particular purpose or freedom from service disruption.
 | `sessions/` 1.0.0 | terbaca apa adanya |
 | `requirements.txt` + pip | masih didukung, lihat "Tanpa uv" |
 
+## Install
+
+Prasyarat: [uv](https://docs.astral.sh/uv/) dan Python 3.9+.
+
+```bash
+git clone https://github.com/M4-Community/OpenSecurity.git
+cd OpenSecurity
+uv sync
+uv run opensecurity.py
+```
+
+Sekali jalan tanpa clone:
+
+```bash
+uvx --from git+https://github.com/M4-Community/OpenSecurity opensecurity
+```
+
+Pasang sebagai perintah global:
+
+```bash
+uv tool install git+https://github.com/M4-Community/OpenSecurity
+opensecurity --version
+```
+
+### Tanpa uv
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+python opensecurity.py
+```
+
+### Biner sistem (opsional)
+
+`nmap` dan `nuclei` dipanggil bila ada di `PATH`; tanpa keduanya aplikasi tetap jalan.
+
+- Debian/Ubuntu: `sudo apt install nmap && go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest`
+- macOS: `brew install nmap nuclei`
+
 ---
 
 ## Overview

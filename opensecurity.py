@@ -1609,7 +1609,7 @@ def scaffold() -> None:
         p.write_text(content, encoding="utf-8"); UIX.ok(f"dibuat {name}")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=f"{APP} {VERSION} NO RULES")
     ap.add_argument("--target")
     ap.add_argument("--intent", default="full offensive assessment")
@@ -1618,7 +1618,7 @@ def main() -> int:
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--scaffold", action="store_true")
     ap.add_argument("--version", action="version", version=f"{APP} {VERSION}")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     if sys.version_info < (3, 9):
         print("butuh Python 3.9+"); return 1
@@ -1650,6 +1650,6 @@ def main() -> int:
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        raise SystemExit(main())
     except KeyboardInterrupt:
         UIX.warn("interupsi"); sys.exit(130)
