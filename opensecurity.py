@@ -30,6 +30,7 @@ import random
 import re
 import socket
 import ssl
+import shutil
 import string
 import subprocess
 import sys
@@ -59,15 +60,7 @@ except Exception:
     load_dotenv = None
     set_key = None
 
-try:
-    from rich.console import Console
-    from rich.panel import Panel
-    from rich.table import Table
-    from rich.prompt import Prompt, Confirm
-    from rich.syntax import Syntax
-    _RICH = True
-except Exception:
-    _RICH = False
+from ui import _RICH, UIX, pick_mode
 
 APP = "OpenSecurity"
 VERSION = __version__
@@ -171,74 +164,6 @@ def norm_url(target: str) -> str:
 
 def host_of(url: str) -> str:
     return urllib.parse.urlsplit(norm_url(url)).hostname or ""
-
-
-# --------------------------------------------------------------------------- #
-# UI
-# --------------------------------------------------------------------------- #
-class UI:
-    def __init__(self) -> None:
-        self.c = Console() if _RICH else None
-
-    def _p(self, msg: str) -> None:
-        print(msg)
-
-    def title(self, text: str) -> None:
-        if self.c:
-            self.c.print(Panel(text, style="bold cyan", expand=False))
-        else:
-            self._p("=" * 62); self._p(text); self._p("=" * 62)
-
-    def ok(self, m: str) -> None:
-        self._p(f"[+] {m}")
-
-    def warn(self, m: str) -> None:
-        self._p(f"[!] {m}")
-
-    def err(self, m: str) -> None:
-        self._p(f"[x] {m}")
-
-    def info(self, m: str) -> None:
-        self._p(f"[*] {m}")
-
-    def rule(self) -> None:
-        self._p("-" * 62)
-
-    def table(self, headers: List[str], rows: List[List[str]]) -> None:
-        if not rows:
-            self._p("(kosong)"); return
-        if self.c:
-            t = Table(show_header=True, header_style="bold magenta")
-            for h in headers:
-                t.add_column(h, overflow="fold")
-            for r in rows:
-                t.add_row(*[str(x) for x in r])
-            self.c.print(t)
-        else:
-            self._p(" | ".join(headers)); self.rule()
-            for r in rows:
-                self._p(" | ".join(str(x) for x in r))
-
-    def ask(self, prompt: str, default: str = "") -> str:
-        try:
-            if self.c:
-                return Prompt.ask(f"[bold]{prompt}[/]", default=default).strip()
-            v = input(f"{prompt} [{default}]: ").strip()
-            return v or default
-        except (EOFError, KeyboardInterrupt):
-            return default
-
-    def confirm(self, prompt: str, default: bool = True) -> bool:
-        try:
-            if self.c:
-                return Confirm.ask(prompt, default=default)
-            a = input(f"{prompt} (y/n) [{'y' if default else 'n'}]: ").strip().lower()
-            return default if not a else a.startswith("y")
-        except (EOFError, KeyboardInterrupt):
-            return default
-
-
-UIX = UI()
 
 
 # --------------------------------------------------------------------------- #
@@ -1443,10 +1368,97 @@ class App:
         intent = self.ctx.intent or UIX.ask("intent", "full offensive assessment")
         if not self.cfg.auto_approve:
             self.ctx.approve("jalankan assessment", "setuju" if UIX.confirm("Jalankan?", True) else "tolak")
+
+        ui_mode = getattr(self, "ui_mode", "auto")
+        dashboard = None
+        status_stop = threading.Event()
+        known_tasks: set[str] = set()
+        known_findings: set[str] = set()
+        seen = {"requests": 0, "shell": 0}
+
+        def _chain_state() -> Tuple[int, int, List[str]]:
+            now_mono = time.monotonic()
+            cooling = [i for i in range(len(self.cfg.chain))
+                       if self.orch.providers.cooldown.get(i, 0) > now_mono]
+            labels = [f"#{i} {self.cfg.chain[i].kind}" for i in cooling]
+            return len(self.cfg.chain) - len(cooling), len(self.cfg.chain), labels
+
+        def _sync() -> None:
+            nonlocal dashboard
+            if dashboard is None:
+                return
+            for tid, t in list(self.ctx.tasks.items()):
+                if tid in known_tasks and t.status not in ("done", "cancelled", "skipped"):
+                    continue
+                known_tasks.add(tid)
+                model = str(t.result.get("model") or "-") if t.result else "-"
+                dashboard.set_agent(tid, role=t.team, status=t.status, model=model)
+            for fid, f in list(self.ctx.findings.items()):
+                if fid not in known_findings:
+                    known_findings.add(fid)
+                    dashboard.add_finding(f.severity, f.title, f.status, fid)
+            healthy, total, cooling = _chain_state()
+            dashboard.set_chain(healthy, total, cooling)
+            req = self.orch.toolbox.http.count
+            sh_n = self.orch.toolbox.shell_used
+            if req != seen["requests"]:
+                dashboard.bump("requests", req - seen["requests"])
+                seen["requests"] = req
+            if sh_n != seen["shell"]:
+                dashboard.bump("shell", sh_n - seen["shell"])
+                seen["shell"] = sh_n
+            if shutil.get_terminal_size().columns < 80:
+                dashboard.stop()
+                dashboard = None
+
+        def _monitor() -> None:
+            last_print = time.monotonic()
+            while not status_stop.is_set():
+                try:
+                    _sync()
+                    # Plain mode fallback: satu baris status tiap 15 detik
+                    if dashboard is None and not UIX.quiet:
+                        if time.monotonic() - last_print >= 15.0:
+                            healthy, total, _ = _chain_state()
+                            print(f"[status] agents={len(self.ctx.tasks)} "
+                                  f"findings={len(self.ctx.findings)} "
+                                  f"req={self.orch.toolbox.http.count}/"
+                                  f"{self.cfg.max_requests} chain={healthy}/{total}",
+                                  flush=True)
+                            last_print = time.monotonic()
+                except Exception:
+                    pass
+                status_stop.wait(0.5)
+
+        if ui_mode == "live" and _RICH:
+            from ui import Dashboard
+            meta = {
+                "app": APP, "version": VERSION, "target": self.ctx.target,
+                "session": self.ctx.session_id,
+                "scope": " ".join(self.ctx.scope) if self.ctx.scope else "-",
+                "mode": "auto" if self.cfg.auto_approve else "interactive",
+                "max_requests": self.cfg.max_requests,
+                "max_shell": self.cfg.max_shell,
+                "max_rounds": self.cfg.max_rounds,
+                "report": str(REPORT),
+            }
+            dashboard = Dashboard(UIX.c, meta, auto_refresh=sys.stdout.isatty())
+            dashboard.start()
+
+        # Start monitor thread (for both live and plain modes)
+        monitor = threading.Thread(target=_monitor, daemon=True)
+        monitor.start()
+
         try:
             self.orch.run(intent)
         except KeyboardInterrupt:
             self.orch.stop.set(); UIX.warn("dibatalkan")
+        finally:
+            status_stop.set()
+            monitor.join(timeout=5.0)
+            if dashboard is not None:
+                dashboard.stop()
+
         UIX.ok("selesai — " + json.dumps(self.ctx.stats()))
 
     def m_activity(self) -> None:
@@ -1617,11 +1629,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--yes", action="store_true")
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--scaffold", action="store_true")
+    ap.add_argument("--ui", choices=["auto", "plain", "rich", "live"], default="auto")
+    ap.add_argument("--no-color", action="store_true")
+    ap.add_argument("--quiet", action="store_true", help="hanya warning dan error")
     ap.add_argument("--version", action="version", version=f"{APP} {VERSION}")
     args = ap.parse_args(argv)
 
     if sys.version_info < (3, 9):
         print("butuh Python 3.9+"); return 1
+
+    mode = pick_mode(args.ui)
+    if args.no_color or os.getenv("NO_COLOR"):
+        mode = "plain"
+    UIX.configure(mode=mode, quiet=args.quiet, no_color=args.no_color)
+
     if httpx is None:
         UIX.warn("httpx tidak ada, pakai urllib (lebih lambat)")
 
@@ -1634,6 +1655,7 @@ def main(argv: list[str] | None = None) -> int:
         UIX.warn("PROVIDER_CHAIN kosong — jalan di mode heuristik tanpa AI")
 
     app = App(cfg)
+    app.ui_mode = mode
     if args.target:
         app.ctx.target = norm_url(args.target)
         app.ctx.scope = [host_of(args.target)]
