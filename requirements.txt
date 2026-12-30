@@ -1,4 +1,5 @@
-# OpenSecurity 3.0.0 - runtime dependencies
+# OpenSecurity 1.1.0 - runtime dependencies
+# Shim kompatibilitas. Sumber kebenaran: pyproject.toml
 # Python >= 3.9
 # Install: python -m pip install -r requirements.txt
 #

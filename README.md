@@ -2,7 +2,7 @@
 
 **Multi-agent offensive security assessment platform with an auditable evidence trail.**
 
-Version 1.0.0 · Status: stable · License: MIT · Python 3.9+
+Version 1.1.0 · Status: stable · License: MIT · Python 3.9+
 
 ---
 
@@ -19,6 +19,14 @@ public assets, observe the applicable bug bounty or responsible disclosure polic
 
 The software is provided as is, without warranty of any kind, including fitness for a
 particular purpose or freedom from service disruption.
+
+## Compatibility
+
+| Dari | Status |
+|---|---|
+| `.env` 1.0.0 (`OPENAI_*`, `CUSTOM_*`, `PROVIDER_CHAIN`) | terbaca, termigrasi otomatis saat rantai disimpan ulang |
+| `sessions/` 1.0.0 | terbaca apa adanya |
+| `requirements.txt` + pip | masih didukung, lihat "Tanpa uv" |
 
 ---
 

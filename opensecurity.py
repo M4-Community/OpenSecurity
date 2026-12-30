@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-OpenSecurity 3.0.0 - "NO RULES" Edition
+OpenSecurity 1.1.0 - "NO RULES" Edition
 =======================================
 Multi-agent offensive security CLI. Alur kerja PRD dipertahankan,
 pembatasan dilonggarkan:
@@ -12,8 +12,8 @@ pembatasan dilonggarkan:
   - Rantai fallback model lintas provider, rotasi + cooldown otomatis
   - RefusalGuard: kalau model jawab basa-basi, langsung lempar ke model berikutnya
 
-Jalankan:  python opensecurity.py
-Headless:  python opensecurity.py --target https://x.tld --auto --yes
+Jalankan (uv): uv run opensecurity.py
+Headless: uv run opensecurity.py --target https://x.tld --auto --yes
 """
 
 from __future__ import annotations
@@ -40,6 +40,8 @@ import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+from version import __version__
 
 try:
     import httpx
@@ -68,13 +70,13 @@ except Exception:
     _RICH = False
 
 APP = "OpenSecurity"
-VERSION = "3.0.0"
+VERSION = __version__
 ROOT = Path(__file__).resolve().parent
 ENV_PATH = ROOT / ".env"
 SESSIONS = ROOT / "sessions"
 REPORT = ROOT / "HASIL.md"
 
-UA = "OpenSecurity/3.0.0 (+assessment)"
+UA = f"{APP}/{VERSION} (+assessment)"
 DEFAULT_PORTS = [21, 22, 23, 25, 53, 80, 110, 143, 443, 445, 587, 993, 995,
                  1433, 1521, 2049, 3000, 3306, 3389, 5432, 5900, 6379, 8000,
                  8080, 8443, 8888, 9000, 9200, 27017]
@@ -1615,6 +1617,7 @@ def main() -> int:
     ap.add_argument("--yes", action="store_true")
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--scaffold", action="store_true")
+    ap.add_argument("--version", action="version", version=f"{APP} {VERSION}")
     args = ap.parse_args()
 
     if sys.version_info < (3, 9):
