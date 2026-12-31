@@ -203,3 +203,11 @@ Updates use tagged releases for safe rollback. On failure, the previous version 
 
 Sessions are stored locally under `sessions/<id>/` (see `.gitignore`). Each session
 contains a `context.json` and an `evidence/` directory with hashed artifacts.
+
+## Hasil pentest — fakturin.vercel.app
+
+Hasil pentest lengkap untuk `fakturin.vercel.app` tersimpan di
+`out/fakturin.vercel.app/HASIL.md` (106 bukti, 34 temuan, 6 confirmed).
+
+Baca `out/fakturin.vercel.app/HASIL.md` sebelum mengubah `opensecurity.py`
+atau menjalankan assessment ulang terhadap target ini.
