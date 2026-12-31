@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-OpenSecurity 1.1.0 - "NO RULES" Edition (+ UNLEASH)
-===================================================
+OpenSecurity 1.1.0 - "NO RULES" Edition (+ UNLEASH, subcommand)
+===============================================================
 Multi-agent offensive security CLI. Alur kerja PRD dipertahankan,
 pembatasan dilonggarkan:
 
@@ -12,16 +12,19 @@ pembatasan dilonggarkan:
   - Rantai fallback model lintas provider, rotasi + cooldown otomatis
   - RefusalGuard: kalau model jawab basa-basi, langsung lempar ke model berikutnya
   - UNLEASH (--unleash): gate otorisasi + semua batas dicabut saat runtime
-  - HIT (--hit): multi-target, recon paralel, laporan per target
+  - HIT / SCAN / UPDATE / PROVIDER sebagai subcommand
 
 Jalankan (uv): uv run opensecurity.py
 Headless: uv run opensecurity.py --target https://x.tld --auto --yes
-Unleash : uv run opensecurity.py --target https://x.tld --unleash --auto
-HIT     : uv run opensecurity.py --hit a.tld b.tld --targets list.txt
+Unleash : uv run opensecurity.py scan https://x.tld --unleash
+HIT     : uv run opensecurity.py hit a.tld b.tld --targets list.txt
+Update  : uv run opensecurity.py update latest --check
 """
 
 from __future__ import annotations
 
+import ast
+import signal
 import argparse
 import base64
 import concurrent.futures as futures
@@ -1215,7 +1218,7 @@ class Orchestrator:
         self.ctx._save()
 
 # --------------------------------------------------------------------------- #
-# Session + CLI
+# Session
 # --------------------------------------------------------------------------- #
 def new_session(cfg: Config) -> Tuple[SharedContext, Orchestrator]:
     SESSIONS.mkdir(exist_ok=True)
@@ -1714,7 +1717,7 @@ def _unleash(cfg: Config) -> None:
 
     def _nmap(self: ToolBox, args: Dict[str, Any], actor: str) -> Dict[str, Any]:
         a = dict(args)
-        a.setdefault("flags", "-sV -T4 -Pn --top-ports 1000 --open --min-rate 500")
+        a.setdefault("flags", "-sV -T4 -Pn --top-1000 --open --min-rate 500".replace("top-1000", "top-ports 1000"))
         return _t_nmap(self, a, actor)
 
     def _nuclei(self: ToolBox, args: Dict[str, Any], actor: str) -> Dict[str, Any]:
@@ -1747,7 +1750,7 @@ def _unleash(cfg: Config) -> None:
         "SIKAP: agresif, kejar PoC nyata, jangan cuma deskripsi.\n")
 
 # --------------------------------------------------------------------------- #
-# HIT — multi-target: recon paralel, assessment, laporan per target
+# HIT — recon paralel per target
 # --------------------------------------------------------------------------- #
 def _recon(host: str, d: Path) -> None:
     """crt.sh + nmap + nuclei paralel. Gagal salah satu tidak menghentikan yang lain."""
@@ -1809,7 +1812,7 @@ def _count(path: Path, pattern: str = "") -> int:
     return len(re.findall(pattern, text))
 
 def run_hit(targets: List[str], cfg: Config, outdir: Path) -> int:
-    """Jalankan OpenSecurity per target, tanpa izin, tanpa rem, hasil ke outdir/<host>/."""
+    """Jalankan assessment per target, tanpa izin, tanpa rem, hasil ke outdir/<host>/."""
     _unleash(cfg)
     outdir.mkdir(parents=True, exist_ok=True)
     rows: List[List[str]] = []
@@ -1865,6 +1868,227 @@ def run_hit(targets: List[str], cfg: Config, outdir: Path) -> int:
     return 0
 
 # --------------------------------------------------------------------------- #
+# UPDATE (crash-safe: journal + rollback otomatis)
+# --------------------------------------------------------------------------- #
+def _git(*a: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *a], cwd=ROOT, capture_output=True, text=True)
+
+def _journal_path() -> Path:
+    return ROOT / ".git" / "opensecurity-update.json"
+
+def _journal_write(data: Dict[str, Any]) -> None:
+    p = _journal_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp.replace(p)
+
+def _journal_read() -> Dict[str, Any]:
+    p = _journal_path()
+    if not p.exists():
+        return {}
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {"head": "", "stashed": False, "corrupt": True}
+
+def _journal_clear() -> None:
+    _journal_path().unlink(missing_ok=True)
+
+def _rollback(j: Dict[str, Any]) -> bool:
+    """Balikin repo ke commit sebelum update. False kalau pemulihan tidak bersih."""
+    _git("rebase", "--abort")
+    head = str(j.get("head") or "")
+    if head:
+        _git("reset", "--hard", head)
+        _git("clean", "-fdq")
+    ok = True
+    if j.get("stashed"):
+        r = _git("stash", "pop")
+        if r.returncode:
+            ok = False
+            UIX.warn("stash pop bentrok — lihat: git stash list && git status")
+    _journal_clear()
+    return ok
+
+def recover_interrupted() -> bool:
+    """Dipanggil tiap start. Journal ada = update sebelumnya mati di tengah."""
+    j = _journal_read()
+    if not j:
+        return False
+    UIX.warn(f"update sebelumnya terputus (pid {j.get('pid', '?')}, {j.get('at', '?')})")
+    if j.get("ref"):
+        UIX.info(f"ref: {j['ref']} | head: {str(j.get('head'))[:8]}")
+    if not UIX.confirm("rollback ke commit sebelumnya sekarang?", True):
+        UIX.warn("dilewati — cek manual: git status")
+        return True
+    if _rollback(j):
+        UIX.ok(f"dipulihkan ke {str(j.get('head'))[:8]}")
+    else:
+        UIX.warn("pemulihan tidak bersih — selesaikan manual")
+    return True
+
+def _verify_tree() -> str:
+    if _git("diff", "--check").stdout.strip():
+        return "masih ada conflict marker"
+    src = ROOT / "opensecurity.py"
+    if src.exists():
+        try:
+            ast.parse(src.read_text(encoding="utf-8"))
+        except SyntaxError as exc:
+            return f"syntax error di opensecurity.py: {exc}"
+    return ""
+
+def _update_status() -> int:
+    j = _journal_read()
+    if j:
+        UIX.warn("ada update menggantung:")
+        print(json.dumps(j, indent=2))
+    else:
+        UIX.ok("tidak ada update menggantung")
+    UIX.info(f"HEAD: {_git('rev-parse', '--short', 'HEAD').stdout.strip()}")
+    rb = (ROOT / ".git" / "rebase-merge").exists() or (ROOT / ".git" / "rebase-apply").exists()
+    UIX.info(f"rebase berjalan: {rb}")
+    UIX.info("dirty:\n" + (_git("status", "--porcelain").stdout.strip() or "  (bersih)"))
+    return 0
+
+def cmd_update(args, cfg: Config) -> int:
+    if args.status:
+        return _update_status()
+    if not (ROOT / ".git").exists():
+        UIX.err("bukan git repo — update butuh riwayat git"); return 1
+    if not shutil.which("git"):
+        UIX.err("git tidak ada di PATH"); return 1
+    recover_interrupted()
+
+    if _git("fetch", "--tags", "--prune", "origin").returncode:
+        UIX.err("git fetch gagal — cek remote: git remote -v"); return 1
+
+    ref = "origin/main" if args.ref == "latest" else args.ref
+    if args.ref == "latest":
+        tag = _latest_tag()
+        if tag:
+            ref = tag
+        else:
+            UIX.warn("tidak ada tag rilis, pakai origin/main")
+    UIX.info(f"target rilis: {ref}")
+
+    ahead = _git("log", "--oneline", f"HEAD..{ref}").stdout.strip()
+    if not ahead:
+        UIX.ok("sudah paling baru")
+        return 0
+    UIX.info("commit yang akan masuk:\n" + clip(ahead, 1200))
+    if args.check:
+        return 0
+    if not UIX.confirm(f"rebase ke {ref}?", True):
+        return 0
+
+    dirty = bool(_git("status", "--porcelain").stdout.strip())
+    if dirty and not args.force:
+        UIX.err("working tree kotor — commit dulu, atau --force (di-stash)"); return 1
+
+    j: Dict[str, Any] = {"at": now(), "pid": os.getpid(), "ref": ref,
+                         "head": _git("rev-parse", "HEAD").stdout.strip(),
+                         "stashed": False}
+    _journal_write(j)  # ditulis sebelum apa pun diubah
+
+    old = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    try:
+        if dirty:
+            if _git("stash", "push", "-u", "-m", "pre-update").returncode:
+                raise RuntimeError("stash gagal")
+            j["stashed"] = True
+            _journal_write(j)
+
+        r = _git("rebase", ref)
+        if r.returncode:
+            print(clip(r.stderr, 1200))
+            raise RuntimeError("rebase gagal")
+
+        problem = _verify_tree()
+        if problem:
+            raise RuntimeError(problem)
+
+        if args.sync:
+            s = subprocess.run(["uv", "sync"], cwd=ROOT, capture_output=True, text=True)
+            if s.returncode:
+                print(clip(s.stderr, 800))
+                raise RuntimeError("uv sync gagal")
+
+    except (KeyboardInterrupt, SystemExit):
+        UIX.err("terinterupsi — rollback")
+        _rollback(j)
+        return 130
+    except Exception as exc:
+        UIX.err(f"update gagal: {exc} — rollback")
+        if _rollback(j):
+            UIX.ok("kembali ke commit sebelumnya, kerjaan lo utuh")
+        else:
+            UIX.warn("pemulihan tidak bersih — selesaikan manual")
+        return 1
+    finally:
+        signal.signal(signal.SIGTERM, old)
+
+    if j["stashed"]:
+        if _git("stash", "pop").returncode:
+            UIX.warn("stash pop bentrok — rebase sukses, cek: git status")
+    _journal_clear()
+    UIX.ok(f"sekarang di {_git('rev-parse', '--short', 'HEAD').stdout.strip()}")
+    if not args.sync:
+        UIX.warn("jalankan: uv sync")
+    return 0
+
+# --------------------------------------------------------------------------- #
+# Handler subcommand
+# --------------------------------------------------------------------------- #
+def cmd_hit(args, cfg: Config) -> int:
+    _unleash(cfg)
+    targets = list(args.targets)
+    if args.targets_file:
+        f = Path(args.targets_file)
+        if not f.exists():
+            UIX.err(f"file tidak ada: {f}"); return 1
+        targets += [l.strip() for l in f.read_text(encoding="utf-8").splitlines()
+                    if l.strip() and not l.strip().startswith("#")]
+    if not targets:
+        UIX.err("tidak ada target"); return 1
+    return run_hit(targets, cfg, Path(args.out or ROOT / "out"))
+
+def cmd_scan(args, cfg: Config) -> int:
+    if args.unleash:
+        _unleash(cfg)
+    if not cfg.chain:
+        UIX.warn("provider kosong — mode heuristik tanpa AI")
+    app = App(cfg)
+    app.ui_mode = args.ui
+    app.ctx.target = norm_url(args.target)
+    app.ctx.scope = [host_of(args.target)]
+    app.ctx.authorized = True
+    app.ctx.intent = args.intent
+    app.ctx._save()
+    app.m_start()
+    if args.export:
+        app.m_export()
+    return 0
+
+def cmd_provider(args, cfg: Config) -> int:
+    if args.action == "list":
+        _provider_list(cfg); return 0
+    if args.action == "test":
+        return _provider_test(cfg)
+    if args.action == "add":
+        return _provider_add(cfg)
+    if args.action == "remove":
+        if args.index is None:
+            UIX.err("butuh index"); return 1
+        return _provider_remove(cfg, args.index)
+    return 1
+
+HANDLERS = {"hit": cmd_hit, "scan": cmd_scan, "update": cmd_update,
+            "provider": cmd_provider}
+
+# --------------------------------------------------------------------------- #
 # Scaffold + provider CLI
 # --------------------------------------------------------------------------- #
 def scaffold() -> None:
@@ -1879,7 +2103,7 @@ def scaffold() -> None:
                     "5. Fallback model wajib ada minimal dua entri untuk operasi panjang.\n"
                     "6. API key tidak pernah dicetak penuh.\n"
                     "7. Stop condition: max_requests, max_rounds, max_shell.\n"
-                    "8. `--unleash` mencabut gate otorisasi + batas; `--hit` multi-target.\n",
+                    "8. `--unleash` mencabut gate otorisasi + batas; `hit` multi-target.\n",
         "AGENTS.md": "# AGENTS\n\n- main: komando, review rencana\n- research: permukaan\n"
                      "- cyber: infrastruktur\n- attacker:<spesialis>: uji aktif\n"
                      "- investigator: verifikasi\n- reporter: laporan\n\n"
@@ -1980,10 +2204,11 @@ def pick_session(cfg: Config) -> Tuple[SharedContext, Orchestrator]:
         UIX.err("pilihan tidak valid")
 
 # --------------------------------------------------------------------------- #
-# main
+# Parser + main
 # --------------------------------------------------------------------------- #
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=f"{APP} {VERSION} NO RULES")
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description=f"{APP} {VERSION} NO RULES",
+                                 epilog="tanpa subcommand: menu interaktif")
     ap.add_argument("--target")
     ap.add_argument("--intent", default="full offensive assessment")
     ap.add_argument("--auto", action="store_true")
@@ -1991,19 +2216,39 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--unleash", action="store_true",
                     help="cabut gate otorisasi, scope, dan semua batas")
-    ap.add_argument("--hit", nargs="+", metavar="TARGET",
-                    help="multi-target: recon, assessment, laporan per target (implisit --unleash)")
-    ap.add_argument("--targets", metavar="FILE", help="file daftar target untuk --hit")
-    ap.add_argument("--out", default=str(ROOT / "out"), help="direktori hasil --hit")
     ap.add_argument("--scaffold", action="store_true")
     ap.add_argument("--ui", choices=["auto", "plain", "rich", "live"], default="auto")
     ap.add_argument("--no-color", action="store_true")
     ap.add_argument("--quiet", action="store_true", help="hanya warning dan error")
     ap.add_argument("--version", action="version", version=f"{APP} {VERSION}")
-    ap.add_argument("--provider-list", action="store_true")
-    ap.add_argument("--provider-add", action="store_true")
-    ap.add_argument("--provider-remove", type=int, metavar="INDEX")
-    ap.add_argument("--provider-test", action="store_true")
+
+    sub = ap.add_subparsers(dest="cmd")
+
+    p_hit = sub.add_parser("hit", help="banyak target: recon + assessment + laporan")
+    p_hit.add_argument("targets", nargs="+", metavar="TARGET")
+    p_hit.add_argument("--targets", dest="targets_file", metavar="FILE")
+    p_hit.add_argument("--out", default=str(ROOT / "out"))
+
+    p_scan = sub.add_parser("scan", help="satu target, satu sesi")
+    p_scan.add_argument("target")
+    p_scan.add_argument("--intent", default="full offensive assessment")
+    p_scan.add_argument("--export", action="store_true", help="tulis HASIL.md")
+
+    p_upd = sub.add_parser("update", help="tarik rilis upstream (auto rollback)")
+    p_upd.add_argument("ref", nargs="?", default="latest", metavar="latest|TAG")
+    p_upd.add_argument("--check", action="store_true", help="lihat commit, tanpa mengubah")
+    p_upd.add_argument("--force", action="store_true", help="stash perubahan lokal, bukan menolak")
+    p_upd.add_argument("--sync", action="store_true", help="jalankan uv sync setelah rebase")
+    p_upd.add_argument("--status", action="store_true", help="lihat journal & kondisi repo")
+
+    p_prov = sub.add_parser("provider", help="kelola rantai provider")
+    p_prov.add_argument("action", choices=["list", "add", "test", "remove"])
+    p_prov.add_argument("index", nargs="?", type=int)
+
+    return ap
+
+def main(argv: list[str] | None = None) -> int:
+    ap = build_parser()
     args = ap.parse_args(argv)
 
     if sys.version_info < (3, 9):
@@ -2020,7 +2265,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = Config()
     if args.strict:
         cfg.strict_scope = True
-    if args.unleash or args.hit:
+    if args.unleash or args.cmd == "hit":
         _unleash(cfg)
         UIX.info("UNLEASH aktif: otorisasi dianggap sah, scope longgar, batas dicabut")
     if args.scaffold:
@@ -2028,25 +2273,10 @@ def main(argv: list[str] | None = None) -> int:
     if not cfg.chain:
         UIX.warn("PROVIDER_CHAIN kosong — jalan di mode heuristik tanpa AI")
 
-    if args.provider_list:
-        _provider_list(cfg)
-        return 0
-    if args.provider_test:
-        return _provider_test(cfg)
-    if args.provider_add:
-        return _provider_add(cfg)
-    if args.provider_remove is not None:
-        return _provider_remove(cfg, args.provider_remove)
-
-    if args.hit:
-        targets = list(args.hit)
-        if args.targets:
-            f = Path(args.targets)
-            if not f.exists():
-                UIX.err(f"file target tidak ada: {f}"); return 1
-            targets += [l.strip() for l in f.read_text(encoding="utf-8").splitlines()
-                        if l.strip() and not l.strip().startswith("#")]
-        return run_hit(targets, cfg, Path(args.out))
+    if args.cmd:
+        if args.cmd != "update":
+            recover_interrupted()
+        return HANDLERS[args.cmd](args, cfg)
 
     if args.auto or not sys.stdin.isatty():
         app = App(cfg)
